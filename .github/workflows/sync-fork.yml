@@ -106,11 +106,8 @@ jobs:
           else
             echo "Merge has conflicts; checking whether they are generated files only."
             unresolved=""
-            lockfile_conflict=false
             for file in $(git diff --name-only --diff-filter=U); do
-              if take_upstream_copy "$file"; then
-                if [ "$file" = "pnpm-lock.yaml" ]; then lockfile_conflict=true; fi
-              else
+              if ! take_upstream_copy "$file"; then
                 unresolved="${unresolved}  ${file}"$'\n'
               fi
             done
@@ -127,17 +124,24 @@ jobs:
               exit 1
             fi
 
-            if [ "$lockfile_conflict" = true ]; then
-              # Re-add the fork's own dependencies to upstream's lockfile.
-              pnpm install --lockfile-only --ignore-scripts
-              git add pnpm-lock.yaml
-            fi
             git commit --no-edit
           fi
 
-          # Fail before pushing if the merged lockfile does not match the merged
-          # package.json files (frozen mode only checks, it never rewrites).
-          pnpm install --lockfile-only --frozen-lockfile
+          # Always rebuild the generated lockfile from upstream's copy plus the
+          # merged manifests. A clean merge can silently keep a fork-only package
+          # resolved against a peer snapshot upstream just removed, which passes
+          # --lockfile-only but breaks the Docker build's real install.
+          git checkout "upstream/${UPSTREAM_BRANCH}" -- pnpm-lock.yaml
+          pnpm install --lockfile-only --ignore-scripts --no-frozen-lockfile
+          git add pnpm-lock.yaml
+          if ! git diff --cached --quiet; then
+            git commit --amend --no-edit
+          fi
+
+          # Fail before pushing if the merged lockfile cannot be installed in
+          # frozen mode (the same install the Docker build runs). --lockfile-only
+          # does not validate peer snapshots, so it cannot catch a broken graph.
+          pnpm install --frozen-lockfile --ignore-scripts --filter @dtc/backend...
 
       - name: Push merged result
         if: steps.status.outputs.changed == 'true'
